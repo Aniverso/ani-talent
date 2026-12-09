@@ -124,7 +124,7 @@ search is by meaning. Words find a candidate whose resume has one of them (a ski
 company, a title, a school); give 16 words at most (`words_ignored` counts the others). The
 exact name of a person is a word too: that candidate comes first, with `name_match` true. Use
 the text and the words together for the best order. Search more than one time with different
-sentences, then read the persons that you select: a list read and a detail read have different
+sentences, then read the persons that you select: a search call and a detail read have different
 daily limits. The text of `--text` goes to the embedding service of the database; do not put a
 name or a contact value in it.
 
@@ -144,8 +144,8 @@ quantum systems on a classical computer). Search them apart, and name them apart
 With a filter, the result has `pool_size`: the band of the number of candidates that fit the
 filters (`0`, `1-9`, `10-49`, `50-199`, `200-999`, `1000+`). Some accounts get `count` too.
 The text and the words change the order, not the pool. Use it to know if the list is all the
-people or a small part: with `1000+`, add a filter. `--count-by PART` adds `groups`: the bands
-of the pool by one part (`direction_group`, `direction`, `industry`, `city`, `function`,
+people or a small part: to find the best people for a task, add a filter at `1000+`.
+`--count-by PART` adds `groups`: the bands of the pool by one part (`direction_group`, `direction`, `industry`, `city`, `function`,
 `degree`), the largest first, 80 at most, and `groups_without_code` (`unknown`: not judged or
 no value; `none`: judged, with no code of this part). A person with two codes is in two
 groups, so the groups do not add up to the pool. `search --count-by direction_group` with no
@@ -184,8 +184,17 @@ that filter in `unknown` (for example `["city"]`); add `--known-only` to remove 
 with no city is not a person in another city: check `unknown`.
 
 A list comes in pages: when a result has `next`, call the same command again with
-`--offset NEXT` (the same text, words and filters) for the next page. Each page counts for the
-daily list limit, so read more pages only when the first ones are good.
+`--offset NEXT` (the same text, words and filters) for the next page. A list has no depth, so
+only the daily call limit of your account stops it. A search with `--text` gives each candidate
+that fits the filters a place in the list: with no filter, that list ends only at the end of the
+library. Each page is a full search or match and counts as one call when your account has a
+daily call limit for its operation (`status`: `limits`; a candidate search uses
+`candidate_find`). For a question about a set of people (all the people of a field, all the
+people of one city), use a filter when one fits (`--direction 量子`), give the number that the
+result has (`filtered_total`, `count`, or the band of `pool_size`) and the first page, then read
+more pages only when the person asks for them. A search with words only (985, a school, a
+skill) has no number: say so, and give the first page. Do not page to count a list, and do not
+split a query (for example by received days) to read more of it: no page bound stops it.
 
 <!-- for: job -->
 A job has a code such as `AniJ48203715`. The codes are not in sequence. An `ID` of a job can be
@@ -385,7 +394,11 @@ computer, and a tool that changes a record).
 
 - Each read is recorded with your account. Read what the task needs.
 - Your account has limits for each day and for the last 30 days on what it reads; `status`
-  shows them (`limits`). `limit_reached` means that a limit is reached; `limit` says which one.
+  shows them (`limits`). `daily` has the number of calls of an operation in one day (for
+  example `candidate_find`, a candidate search; each page of a list is one call). The other
+  limits count the different candidates that you read in detail, the contact values and the
+  files. `limit_reached` means that a limit is reached; `limit` says `day` or `30_days`, not which
+  daily limit, so other commands can still work.
   `day` starts again at 00:00 Asia/Shanghai. At `30_days` you can read the candidates that you
   read in the last 30 days, and no new one. Do not try another way; tell the person.
 - To know what your account can do, read `status` (`commands`). Do not try commands to find
@@ -393,9 +406,11 @@ computer, and a tool that changes a record).
 - `not_available` means that your account cannot use the command, or that there is no such
   command. Tell the person; do not try another way.
 - `status` shows the commands that you can use (`commands`), your limits (`limits`) and what
-  you used (`used`: different candidates today and in the last 30 days). Read it one time
+  you used (`used`: different candidates today and in the last 30 days). `used` has no count of
+  calls, and `used.day.listed` (the different candidates in your lists of today) is not a
+  limit. Read it one time
   before a large task, not before each command: this computer keeps the reply for 5 minutes
-  (`used_age_seconds` is its age), and a limit failure says which limit is reached.
+  (`used_age_seconds` is its age), and a limit failure says if a day or a 30-day limit is reached.
 - Do not copy many records into a file, a message or another
   system. This package has no export. Give the person the candidates that the task needs.
 - Do not give your session file or your code to another person or Agent.
