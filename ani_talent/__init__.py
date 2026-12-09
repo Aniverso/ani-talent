@@ -100,7 +100,7 @@ except ImportError:  # Windows: no lock between processes.
     fcntl = None
 
 BASE = 'https://vnpidbfkvfytudqvsjfm.supabase.co'
-VERSION = '0.24.0'
+VERSION = '0.25.0'
 # The publishable key identifies the project. It is not a secret: with no account it reads nothing.
 KEY = 'sb_publishable_WY1XKEoEkXumGKcTTdrRag_SQtvl_AK'
 HOME = Path(os.environ.get('ANI_TALENT_HOME') or Path.home() / '.config' / 'ani-talent')
@@ -403,8 +403,10 @@ TOOLS = {
               {'email': {'type': 'string'}}, ['email'], ['email'], []),
     'verify': ('Sign in: enter the code', 'Start the session with the code from the mailbox.',
                {'email': {'type': 'string'}, 'code': {'type': 'string'}}, ['email', 'code'], ['email', 'code'], []),
-    'status': ('My access', 'The account of the session: the commands that it can use, its daily limits, and '
-               'the number of different candidates that it read today and in the last 30 days. Read it to answer '
+    'status': ('My access', 'The account of the session: the commands that it can use, its daily limits (in '
+               'daily: the number of calls of an operation; search uses candidate_find, one call for each page), '
+               'and the number of different candidates that it read today and in the last 30 days '
+               '(used has no count of calls; used.day.listed is not a limit). Read it to answer '
                'what the account can do (do not try tools to find out), when a tool gives a limit failure, or '
                'before a large task.', {}, [], [], []),
     'guide': ('How to use these tools', 'How to use these tools: the search method, the limits and '
@@ -440,7 +442,9 @@ TOOLS = {
                'them. received_from and received_to (YYYY-MM-DD, China time, both days '
                'included) keep only candidates with a resume that came into the library in those days; each '
                'result has received_at. The result can have filtered_total: the number of candidates that fit the '
-               'filters. When the result has next, call again with offset = next for the next page. direction '
+               'filters. When the result has next, call again with offset = next for the next page. A list has no '
+               'depth; each page is one search call. For all the people of X: give the number (if any) and the '
+               'first page; more pages only when the person asks. direction '
                'and industry are codes of a fixed table that a model gave each person from the resume: use them '
                'for a question about a field (量子, 具身智能, 芯片), where a word finds each resume that only names '
                'it; each candidate has direction_codes and industry_codes. With a filter the result has pool_size: '
