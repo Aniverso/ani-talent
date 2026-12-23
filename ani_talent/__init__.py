@@ -100,7 +100,7 @@ except ImportError:  # Windows: no lock between processes.
     fcntl = None
 
 BASE = 'https://vnpidbfkvfytudqvsjfm.supabase.co'
-VERSION = '0.25.0'
+VERSION = '0.25.1'
 # The publishable key identifies the project. It is not a secret: with no account it reads nothing.
 KEY = 'sb_publishable_WY1XKEoEkXumGKcTTdrRag_SQtvl_AK'
 HOME = Path(os.environ.get('ANI_TALENT_HOME') or Path.home() / '.config' / 'ani-talent')
@@ -414,12 +414,16 @@ TOOLS = {
     'candidate': ('Read one candidate', 'One candidate: current values, each experience with its description, '
                   'the education rows, `passages` (the text, skills, domains and skill months of each employment '
                   'and project), `index` (city and function codes, degree, months) and `derived` (the education '
-                  'and the city that the resume states).', {'id': ID}, ['id'], ['id'], []),
+                  'and the city that the resume states). `recent`, when it is there, is what a colleague or an '
+                  'Agent reported after a contact: looking (yes, no, hired), contact (no_answer, no_wechat), '
+                  'cities and salary that the person wants, each with its day. It is newer than the resume.',
+                  {'id': ID}, ['id'], ['id'], []),
     'candidates': ('Read many candidates', 'The record of at most 50 candidates in one call, in the order of the '
                    'list. Use it for the persons that you selected from a search or a match, to give them an '
                    'order. Set text true to get `resume_text` for each: the resume text with contact values '
                    'masked. `index` of each has the degree, the months and the city and function codes: use '
-                   'it, not the source fields. Each candidate counts as one detail read for your limits. '
+                   'it, not the source fields. `recent` is the state after the last contact (see '
+                   '`candidate`). Each candidate counts as one detail read for your limits. '
                    '`missing` lists the IDs that gave no record.',
                    {'ids': {'type': 'array', 'items': ID, 'minItems': 1, 'maxItems': 50}, 'text': {'type': 'boolean'}},
                    ['ids'], ['ids'], ['text']),
@@ -442,7 +446,11 @@ TOOLS = {
                'them. received_from and received_to (YYYY-MM-DD, China time, both days '
                'included) keep only candidates with a resume that came into the library in those days; each '
                'result has received_at. The result can have filtered_total: the number of candidates that fit the '
-               'filters. When the result has next, call again with offset = next for the next page. A list has no '
+               'filters. recent, when a result has it, is what a colleague or an Agent reported after a contact: '
+               'looking (yes, no, hired), contact (no_answer, no_wechat), cities and salary, each with its day; '
+               'no recent means unknown. People with looking no or hired come last on a page: do not put them in '
+               'a list to call unless the person asks. When the result has next, call again with offset = next for '
+               'the next page. A list has no '
                'depth; each page is one search call. For all the people of X: give the number (if any) and the '
                'first page; more pages only when the person asks. direction '
                'and industry are codes of a fixed table that a model gave each person from the resume: use them '
@@ -482,7 +490,11 @@ TOOLS = {
     'match-job': ('Candidates for a job', 'The candidates for one job, by meaning, best first. A list to examine, '
                   'not a decision. Give id for a job of the library, or text (or file) for a job that is not in '
                   'it: the title, the duties and the requirements of the job. A filter keeps a candidate with no '
-                  'value for it (listed in unknown); known_only removes them. offset = next gives the next page. '
+                  'value for it (listed in unknown); known_only removes them. recent is the state after the last '
+                  'contact, as in search: people with looking no or hired come last on a page. '
+                  'offset = next gives the next page. The order is by meaning and the list has no depth: with no '
+                  'filter it ends only at the end of the library. Each page is one call of a daily limit, so use limit 50, and more pages only '
+                  'when the person asks; do not read the list to its end on your own. '
                   'With an id, the job and each candidate have direction_codes and industry_codes, and direction '
                   'or industry keeps the candidates of that field (for example the direction of the job).',
                   {'id': JOB, 'text': MATCH_TEXT, 'file': MATCH_FILE, 'limit': LIMIT, 'city': CODE,
@@ -493,7 +505,10 @@ TOOLS = {
                    'known-only', 'offset']),
     'match-candidate': ('Jobs for a candidate', 'The jobs for one candidate, by meaning, best first. Give id for '
                         'a candidate of the library, or text (or file) for a resume that is not in it: the full '
-                        'resume text. offset = next gives the next page. With an id, the candidate and each job '
+                        'resume text. offset = next gives the next page. The order is by meaning and the list has '
+                        'no depth: with no filter it ends only at the last open job. Each page is one call of a '
+                        'daily limit, so use limit 50, and more pages only when the person asks; do not read the '
+                        'list to its end on your own. With an id, the candidate and each job '
                         'have direction_codes and industry_codes, and direction or industry keeps the jobs of '
                         'that field.',
                         {'id': ID, 'text': MATCH_TEXT, 'file': MATCH_FILE, 'limit': LIMIT, 'city': CODE,
