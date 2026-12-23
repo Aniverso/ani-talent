@@ -107,6 +107,19 @@ the months and the city: the source fields `highest_degree`, `experience_months`
 resume text are masked: `████` is a telephone number, an email address, a URL, a long number or
 a handle.
 
+`recent` is what a colleague or an Agent reported after a contact with the person. The record and
+each list of candidates give it. Each item has its day (`on`):
+
+- `looking`: `yes`, `no`, or `hired` (the person just started a new job).
+- `contact`: the last try to reach the person failed: `no_answer` (telephone) or `no_wechat`.
+- `cities` and `salary`: what the person wants now. Use them before the values of the resume.
+
+Most persons have no `recent`: the state is then unknown, not negative. An old item goes away by
+itself. When you recommend a person who has `recent`, say the state and its day. Do not put a
+person with `looking` `no` or `hired` in a list to call, unless the user asks for it. The report
+can be old or about another person with the same name: if the user knows better, use what the user
+says.
+
 <!-- for: contacts -->
 `contacts ID` gives the contact values of one person. Use it when the task needs a contact
 value. Each contact read is recorded and counts for a limit of its own.
@@ -125,7 +138,8 @@ company, a title, a school); give 16 words at most (`words_ignored` counts the o
 exact name of a person is a word too: that candidate comes first, with `name_match` true. Use
 the text and the words together for the best order. Search more than one time with different
 sentences, then read the persons that you select: a search call and a detail read have different
-daily limits. The text of `--text` goes to the embedding service of the database; do not put a
+daily limits. On each page, the persons whose `recent` says that they do not look for a job come
+last, also with a high score. The text of `--text` goes to the embedding service of the database; do not put a
 name or a contact value in it.
 
 `--direction` and `--industry` are for a question about a field. A model read each resume and
@@ -214,7 +228,8 @@ many jobs (for example the open jobs and the people of 量子).
 
 <!-- for: match-job -->
 `match-job` uses meaning; it gives a list to examine, not a decision. Read the `passages` and
-the `signals` of each result before you recommend a person.
+the `signals` of each result before you recommend a person. On each page, the persons whose
+`recent` says that they do not look for a job come last.
 
 With a job ID, `job` and each candidate have `direction_codes` and `industry_codes`.
 `--direction` (often the direction of the job) keeps the candidates of that field; it does not
@@ -233,7 +248,7 @@ To give the candidates of a job an order:
 
 1. Read the job (`job ID`). Its `company_brief`, when it is there, says what the company wants.
 2. Get lists: `match-job JOB_ID`, and `search` with two or three different sentences.
-3. Select the persons to examine from the summaries and passages of the lists.
+3. Select the persons to examine from the summaries, passages and `recent` of the lists.
 4. Read them with `candidates ID ... --text`, at most 50 in a call.
 5. Compare each person with the requirements of the job, and give the order with a reason for
    each. The database gives data; the order is your work.
@@ -276,6 +291,9 @@ does not keep the text. A name stays in the text, so remove it when you can.
 `match-candidate --text` gives the `passage` of the resume that matched each job.
 With an ID, the person and each job have `direction_codes` and `industry_codes`, and
 `--direction` or `--industry` keeps the jobs of that field.
+The list has no depth: with no filter it ends only at the last open job, and the jobs far down
+fit the person less and less. Each page is one call of a daily limit. Use `--limit 50`, and read
+more pages only when the person asks for them. Do not read the list to its end on your own.
 
 To judge the jobs for a person, read each job (`job ID`) and give it the same five tiers. Most jobs
 of a list are `no`: recommend few, and only with a reason.
