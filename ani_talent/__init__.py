@@ -32,13 +32,17 @@ file also runs as `python3 ani_talent.py`.
                                           # no value for it (listed in unknown); --known-only
                                           # removes them. --offset NEXT: the next page.
   ani_talent.py jobs [--query TEXT] [--limit N] [--cursor JSON]
-  ani_talent.py jobs --text TEXT [--limit N] [--offset N] [--city CITY] [--function FUNCTION]   # Jobs by meaning.
-  ani_talent.py job ID                    # ID: a job code (AniJ48203715) or a UUID.
+  ani_talent.py jobs --text TEXT [--limit N] [--offset N] [--city CITY] [--function FUNCTION]   # Open jobs by
+                                          # meaning, at most 100 in one result.
+  ani_talent.py job ID [ID ...]           # ID: a job code (AniJ48203715) or a UUID. Several IDs (at
+                                          # most 20): what decides if a person fits, for each job.
   ani_talent.py match-job JOB_ID [--limit N] [--offset N] [--city CITY] [--function FUNCTION] [--min-months N]
                        [--known-only]
   ani_talent.py match-job --text TEXT | --file PATH [...]   # A job that is not in the library.
   ani_talent.py match-candidate CANDIDATE_ID [--limit N] [--offset N] [--city CITY] [--function FUNCTION]
-                       [--known-only]
+                       [--known-only] [--any-status]
+                                          # The open jobs, at most 100 in one result; --any-status adds
+                                          # the paused and closed ones.
   ani_talent.py match-candidate --text TEXT | --file PATH [...]   # A resume that is not in the library.
   ani_talent.py tags [--kind city|function]    # The cities and functions for --city and --function.
                                           # A filter takes the name (北京, 后端) or the code (city.beijing).
@@ -70,6 +74,10 @@ with the command `ani-talent mcp`. Its tools are the commands above, with the sa
 account and limits. Your account decides which of them work: `ani-talent status` lists the
 commands of the signed-in account. Do not try commands to find out.
 
+A list has short lines, and one result has at most about 32,000 bytes, because a model program cuts
+the middle out of a longer output: `next` is the start of the next result, and `left` lists the IDs
+that a read of several records had no room for. A script that wants each field of the database gives
+`--full` (search, jobs, match-job, match-candidate, candidates): one server page, at most 50 rows.
 Output is JSON on stdout. A failure is JSON on stderr with exit code 1. `error` says what
 to do: `not_available` = your account cannot use the command, or there is no such command;
 `limit_reached` = a daily limit is reached (`limit`: `day` starts again at 00:00
@@ -100,7 +108,7 @@ except ImportError:  # Windows: no lock between processes.
     fcntl = None
 
 BASE = 'https://vnpidbfkvfytudqvsjfm.supabase.co'
-VERSION = '0.25.1'
+VERSION = '0.26.0'
 # The publishable key identifies the project. It is not a secret: with no account it reads nothing.
 KEY = 'sb_publishable_WY1XKEoEkXumGKcTTdrRag_SQtvl_AK'
 HOME = Path(os.environ.get('ANI_TALENT_HOME') or Path.home() / '.config' / 'ani-talent')
@@ -114,6 +122,12 @@ TAGS_AGE = 86400
 PLATFORMS = ('xiaohongshu', 'weibo', 'wechat')
 FILE_LIMIT = 20971520
 MATCH_LIMIT = 16000
+SERVER_PAGE = 50  # The most rows of one database request.
+# The size of a list for an Agent. A model program cuts the middle out of a longer tool output
+# (Codex: about 40,000 bytes), and the Agent then judges a list that it did not see.
+RESULT_BYTES = 32000
+JOB_ROWS = 100  # The most jobs of one list.
+JOB_READS = 20  # The most jobs of one `job` call.
 # MCP protocol versions that this server answers. A client that asks for another version gets the newest.
 PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
 
@@ -298,6 +312,202 @@ def search(command, text, **body):
     return value
 
 
+def size(value):
+    return len(json.dumps(value, ensure_ascii=False).encode())
+
+
+def not_met(row):
+    """The names of the job's conditions that the person does not meet, by the codes of the library."""
+    signals = row.get('signals')
+    return [name for name, met in signals.items() if met is False] if isinstance(signals, dict) else []
+
+
+def with_values(row):
+    return {key: value for key, value in row.items() if value not in (None, [], {}, '')}
+
+
+def job_line(job):
+    """One job of a list: what a reader needs to drop it or to read it with `job`."""
+    status = job.get('status')
+    return with_values({
+        'job_ani_id': job.get('job_ani_id') or job.get('job_id'), 'title': job.get('title'),
+        'company_name': job.get('company_name'), 'cities': job.get('cities'), 'summary': job.get('summary'),
+        'not_met': not_met(job), 'unknown': job.get('unknown'), 'changed_on': (job.get('changed_at') or '')[:10],
+        'status': None if status == 'open' else status})
+
+
+def job_list(arguments, fetch, step=SERVER_PAGE):
+    """The open jobs of a list by meaning, from as many server pages as one result can hold.
+    `next` is the place after the last job that the result shows, so no job is lost."""
+    most = JOB_ROWS if arguments.limit is None else arguments.limit
+    if not 1 <= most <= JOB_ROWS:
+        raise Failure('invalid_arguments', hint=f'--limit is 1 to {JOB_ROWS}.')
+    lines, left_out, used, head, stopped = [], {}, 0, None, None
+    place = page(arguments) or 0
+    while place is not None and len(lines) < most and used < RESULT_BYTES:
+        try:
+            part = fetch(limit=step, offset=place or None)
+        except Failure as failure:
+            if head is None:
+                raise
+            stopped = failure.report  # For example a daily limit: the jobs before it stay.
+            break
+        jobs = part.get('jobs') or []
+        head = head or {key: value for key, value in part.items() if key not in ('jobs', 'has_more', 'next')}
+        start, place = place, part.get('next') if part.get('has_more') else None
+        for number, job in enumerate(jobs, start + 1):
+            status = job.get('status')
+            if status not in (None, 'open') and not arguments.any_status:
+                left_out[status] = left_out.get(status, 0) + 1
+                continue
+            line = job_line(job)
+            lines.append(line)
+            used += size(line) + 2
+            if (len(lines) >= most or used >= RESULT_BYTES) and number < start + len(jobs):
+                place = number
+                break
+    more = {} if place is None else {
+        'next': place, 'read_on': f'More open jobs follow at offset {place}. The order is weak: stop only after a '
+        'whole result with no job to propose.'}
+    return {**(head or {}), **({'left_out': left_out} if left_out else {}), 'has_more': place is not None, **more,
+            **({'stopped': stopped} if stopped else {}), 'jobs': lines}
+
+
+def open_jobs(chosen):
+    """The exact number of open jobs with these filters. None when the count is not available."""
+    wanted = {name: value for name, value in chosen.items() if name in ('city', 'function', 'direction', 'industry')}
+    try:
+        return call('jobs', 'job_find', limit=1, filters=wanted).get('count')
+    except (Failure, OSError):
+        return None
+
+
+def with_open_jobs(result, chosen):
+    """For the first result of a list: how many open jobs the filters have, and with no direction
+    filter how many each direction of the person has. An Agent sees if it looked at all of them."""
+    counts = {}
+    if any(name in chosen for name in ('city', 'function', 'direction', 'industry')):
+        counts['open_jobs'] = open_jobs(chosen)
+    if 'direction' not in chosen:
+        fields = [code for code in result.get('direction_codes') or [] if code.startswith('direction.')]
+        counts['open_jobs_by_direction'] = {code: open_jobs({**chosen, 'direction': code}) for code in fields}
+    jobs = result.pop('jobs')
+    return {**result, **with_values(counts), 'jobs': jobs}
+
+
+def jobs_for(arguments, chosen, fetch):
+    """The jobs for a person or for a text."""
+    if arguments.full:
+        return fetch(limit=people_limit(arguments), offset=page(arguments))
+    result = job_list(arguments, fetch)
+    return result if page(arguments) else with_open_jobs(result, chosen)
+
+
+def people_limit(arguments):
+    """The rows of a list that is one server page."""
+    return 20 if arguments.limit is None else arguments.limit
+
+
+def read_many(ids, step, fetch, line):
+    """Records of several IDs in the order of the IDs, as many as one result can hold: the records,
+    the IDs with no record, and the IDs that are left. `fetch` reads `step` IDs in one request."""
+    records, missing, used = [], [], 0
+    for start in range(0, len(ids), step):
+        found = fetch(ids[start:start + step])
+        for number, name in enumerate(ids[start:start + step], start):
+            if name not in found:
+                missing.append(name)
+                continue
+            record = line(found[name])
+            if records and used + size(record) > RESULT_BYTES:
+                return records, missing, ids[number:]
+            records.append(record)
+            used += size(record)
+    return records, missing, []
+
+
+def job_facts(job):
+    """What decides if a person fits a job."""
+    brief = job.get('company_brief') or {}
+    return with_values({
+        'ani_id': job.get('ani_id') or job.get('id'),
+        **{key: job.get(key) for key in ('status', 'title', 'company_name', 'cities', 'salary_text', 'tags',
+                                         'description', 'profile')},
+        'hiring_preference': brief.get('hiring_preference'), 'company_overview': brief.get('overview'),
+        'company_ani_id': job.get('company_ani_id') or brief.get('company_ani_id')})
+
+
+def jobs_read(ids):
+    """Several jobs in one result."""
+    if len(ids) > JOB_READS or len(set(ids)) != len(ids):
+        raise Failure('invalid_arguments', hint=f'Give 1 to {JOB_READS} different job IDs.')
+
+    def fetch(names):
+        try:
+            return {names[0]: call('job', 'job', id=names[0])}
+        except Failure as failure:
+            if failure.report['error'] != 'not_found':
+                raise
+            return {}
+
+    jobs, missing, left = read_many(ids, 1, fetch, job_facts)
+    return {**with_values({'left': left, 'missing': missing}), 'jobs': jobs}
+
+
+def person_facts(person):
+    """One candidate of several. The resume text has the descriptions and the passages in full."""
+    text = (person.get('resume_text') or {}).get('text')
+    experiences = [with_values({key: item.get(key) for key in (
+        'kind', 'is_internship', 'company', 'title', 'project_name', 'started_on', 'ended_on', 'is_current',
+        *(() if text else ('description',)))}) for item in person.get('experiences') or []]
+    educations = [with_values({key: item.get(key) for key in (
+        'school', 'degree', 'major', 'started_on', 'ended_on', 'full_time')}) for item in person.get('educations') or []]
+    return with_values({
+        'ani_id': person.get('ani_id') or person.get('candidate_id'),
+        **{key: person.get(key) for key in ('display_name', 'current_title', 'current_company', 'target_roles',
+                                            'target_cities', 'index', 'recent')},
+        'experiences': experiences, 'educations': educations,
+        **({'resume_text': text} if text else {'passages': [
+            with_values({key: item.get(key) for key in ('text', 'skills', 'domains')})
+            for item in person.get('passages') or []]})})
+
+
+def people_read(ids, text):
+    """Several candidates in one result."""
+    def fetch(names):
+        found = call('candidates', 'candidates', ids=names, text=text or None).get('candidates', [])
+        by_id = {person.get(key): person for person in found for key in ('ani_id', 'candidate_id')}
+        return {name: by_id.get(name) or by_id.get(name.lower()) for name in names
+                if name in by_id or name.lower() in by_id}
+
+    # A person that the result has no room for is a read for nothing, so a request is small.
+    people, missing, left = read_many(ids, 3 if text else 10, fetch, person_facts)
+    return {**with_values({'left': left, 'missing': missing}), 'candidates': people}
+
+
+def person_line(person, room):
+    """One candidate of a list. `room`: the characters of resume text that the line can have."""
+    text = ' … '.join(item.get('text', '')[:room] for item in (person.get('passages') or [])[:2]) if room else ''
+    return with_values({
+        **{key: value for key, value in person.items()
+           if key not in ('candidate_id', 'passages', 'signals', 'city_kind') and value is not False},
+        'direction_codes': [code for code in person.get('direction_codes') or [] if code.startswith('direction.')],
+        'not_met': not_met(person), 'text': text})
+
+
+def person_list(result):
+    """The candidates of a list, each with the start of its nearest resume text. The people of a page
+    are not in the order of the server places, so the page stays whole and the texts get shorter."""
+    people = result.get('candidates')
+    if not isinstance(people, list):
+        return result
+    for room in (240, 160, 100, 60, 0):
+        lines = [person_line(person, room) for person in people]
+        if size(lines) <= RESULT_BYTES:
+            break
+    return {**{key: value for key, value in result.items() if key != 'candidates'}, 'candidates': lines}
+
+
 def match_text(arguments):
     """Match a job text or a resume text that is not in the library. The database masks the
     contact values before the embedding call; the text is not stored."""
@@ -315,10 +525,13 @@ def match_text(arguments):
     text = text.strip()
     if not 20 <= len(text) <= MATCH_LIMIT:
         raise Failure('invalid_text', hint=f'The text must have 20 to {MATCH_LIMIT} characters.')
-    keys = ('city', 'function', 'min_months') if arguments.command == 'match-job' else ('city', 'function')
-    target = 'match_candidates' if arguments.command == 'match-job' else 'match_jobs'
-    return search(arguments.command, text, target=target, limit=arguments.limit, offset=page(arguments),
-                  filters=filters(arguments, keys))
+    if arguments.command == 'match-job':
+        found = search(arguments.command, text, target='match_candidates', limit=people_limit(arguments),
+                       offset=page(arguments), filters=filters(arguments, ('city', 'function', 'min_months')))
+        return found if arguments.full else person_list(found)
+    chosen = filters(arguments, ('city', 'function'))
+    return jobs_for(arguments, chosen, lambda **part: search(arguments.command, text, target='match_jobs',
+                                                             filters=chosen, **part))
 
 
 def save_file(arguments):
@@ -381,6 +594,9 @@ COMPANY = {'type': 'string', 'description': 'A company code (AniC59310427) or a 
 LIMIT = {'type': 'integer', 'minimum': 1, 'maximum': 50}
 OFFSET = {'type': 'integer', 'minimum': 0,
           'description': 'The start of a later page: give the value of next from the result before'}
+JOBS_LIMIT = {'type': 'integer', 'minimum': 1, 'maximum': JOB_ROWS}
+ANY_STATUS = {'type': 'boolean', 'description': 'Also show the paused and closed jobs, each with its status '
+              '(by default only the open jobs)'}
 KNOWN_ONLY = {'type': 'boolean',
               'description': 'Remove the results that have no value for a filter (by default they stay, '
                              'marked in unknown)'}
@@ -423,7 +639,8 @@ TOOLS = {
                    'order. Set text true to get `resume_text` for each: the resume text with contact values '
                    'masked. `index` of each has the degree, the months and the city and function codes: use '
                    'it, not the source fields. `recent` is the state after the last contact (see '
-                   '`candidate`). Each candidate counts as one detail read for your limits. '
+                   '`candidate`). Each candidate counts as one detail read for your limits. A result has room '
+                   'for about 4 resume texts: `left` lists the IDs that it did not read, so call again with them. '
                    '`missing` lists the IDs that gave no record.',
                    {'ids': {'type': 'array', 'items': ID, 'minItems': 1, 'maxItems': 50}, 'text': {'type': 'boolean'}},
                    ['ids'], ['ids'], ['text']),
@@ -450,9 +667,9 @@ TOOLS = {
                'looking (yes, no, hired), contact (no_answer, no_wechat), cities and salary, each with its day; '
                'no recent means unknown. People with looking no or hired come last on a page: do not put them in '
                'a list to call unless the person asks. When the result has next, call again with offset = next for '
-               'the next page. A list has no '
-               'depth; each page is one search call. For all the people of X: give the number (if any) and the '
-               'first page; more pages only when the person asks. direction '
+               'the next page; each page is one search call. To find people for a need: read on while the last '
+               'people of a page can still fit, at most 4 pages of 50 with no word of the person, and say how many '
+               'you looked at. To answer how many or who is in X: give the number (if any) and the first page. direction '
                'and industry are codes of a fixed table that a model gave each person from the resume: use them '
                'for a question about a field (量子, 具身智能, 芯片), where a word finds each resume that only names '
                'it; each candidate has direction_codes and industry_codes. With a filter the result has pool_size: '
@@ -472,50 +689,59 @@ TOOLS = {
                 'received_from': DAY, 'received_to': DAY, 'limit': LIMIT, 'offset': OFFSET}, [], ['terms'],
                ['text', 'city', 'function', 'direction', 'industry', 'count-by', 'min-degree', 'min-months',
                 'known-only', 'received-from', 'received-to', 'limit', 'offset']),
-    'jobs': ('List or search jobs', 'Jobs. With text: by meaning, best first (offset = next gives the next page). '
+    'jobs': ('List or search jobs', 'Open jobs in short lines, at most 100 in one result (offset = next gives '
+             'the next ones). With text: by meaning, nearest first. '
              'With a filter and no text: the open jobs that fit, newest change first, with count (the exact '
              'number); count_by adds groups (the number of open jobs of each direction group, direction, '
              'industry, city or function): use it for "how many quantum jobs" or to see the open jobs by field. '
-             'With query or nothing: newest first. Each job has direction_codes and industry_codes; labels '
-             'gives their names.',
+             'With query or nothing: all jobs, newest first, with the full record.',
              {'text': {'type': 'string', 'maxLength': 400}, 'query': {'type': 'string'}, 'city': CODE,
               'function': CODE, 'direction': DIRECTION, 'industry': INDUSTRY,
-              'count_by': {'type': 'string', 'enum': list(JOB_COUNT_BY)}, 'limit': LIMIT, 'offset': OFFSET}, [], [],
-             ['text', 'query', 'city', 'function', 'direction', 'industry', 'count-by', 'limit', 'offset']),
-    'job': ('Read one job', 'One job, with its job code. `company_brief` is its company in a few lines: the '
+              'count_by': {'type': 'string', 'enum': list(JOB_COUNT_BY)}, 'any_status': ANY_STATUS,
+              'limit': JOBS_LIMIT, 'offset': OFFSET}, [], [],
+             ['text', 'query', 'city', 'function', 'direction', 'industry', 'count-by', 'any-status', 'limit', 'offset']),
+    'job': ('Read jobs', 'One job (id) or several (ids, at most 20). To judge several jobs, read them in one call: '
+            'each comes with its description, its profile and `hiring_preference` (what this company wants in a '
+            'person); `left` lists the IDs that the result had no room for, so call again with them. '
+            'One job gives the full record. `company_brief` is its company in a few lines: the '
             'code, a short overview, `hiring_preference` (what this company wants in a person: read it before '
             'you select candidates) and the number of public facts and opinions. Read the tool company with '
             '`company_ani_id` for the full record. A job with no `company_brief` has no company record.',
-            {'id': JOB}, ['id'], ['id'], []),
+            {'id': JOB, 'ids': {'type': 'array', 'items': JOB, 'minItems': 1, 'maxItems': JOB_READS}},
+            [], ['id', 'ids'], []),
     'match-job': ('Candidates for a job', 'The candidates for one job, by meaning, best first. A list to examine, '
                   'not a decision. Give id for a job of the library, or text (or file) for a job that is not in '
                   'it: the title, the duties and the requirements of the job. A filter keeps a candidate with no '
                   'value for it (listed in unknown); known_only removes them. recent is the state after the last '
                   'contact, as in search: people with looking no or hired come last on a page. '
-                  'offset = next gives the next page. The order is by meaning and the list has no depth: with no '
-                  'filter it ends only at the end of the library. Each page is one call of a daily limit, so use limit 50, and more pages only '
-                  'when the person asks; do not read the list to its end on your own. '
-                  'With an id, the job and each candidate have direction_codes and industry_codes, and direction '
-                  'or industry keeps the candidates of that field (for example the direction of the job).',
+                  'text is the start of the nearest parts of the resume; not_met names the conditions of the job '
+                  'that the person does not meet by the codes (function, city, years, degree): a warning, not a '
+                  'decision. offset = next gives the next page. The order is weak: good people also stand on the '
+                  'second and third page, so read on while the last people of a page can still fit, at most 4 '
+                  'pages of 50 with no word of the person (each page is one call of a daily limit). '
+                  'With an id, direction or industry keeps the candidates of that field (for example the direction '
+                  'of the job). Say how many people you looked at.',
                   {'id': JOB, 'text': MATCH_TEXT, 'file': MATCH_FILE, 'limit': LIMIT, 'city': CODE,
                    'function': CODE, 'direction': DIRECTION, 'industry': INDUSTRY,
                    'min_months': {'type': 'integer', 'minimum': 0}, 'known_only': KNOWN_ONLY,
                    'offset': OFFSET}, [], ['id'],
                   ['text', 'file', 'limit', 'city', 'function', 'direction', 'industry', 'min-months',
                    'known-only', 'offset']),
-    'match-candidate': ('Jobs for a candidate', 'The jobs for one candidate, by meaning, best first. Give id for '
+    'match-candidate': ('Jobs for a candidate', 'The open jobs for one candidate, nearest meaning first. Give id for '
                         'a candidate of the library, or text (or file) for a resume that is not in it: the full '
-                        'resume text. offset = next gives the next page. The order is by meaning and the list has '
-                        'no depth: with no filter it ends only at the last open job. Each page is one call of a '
-                        'daily limit, so use limit 50, and more pages only when the person asks; do not read the '
-                        'list to its end on your own. With an id, the candidate and each job '
-                        'have direction_codes and industry_codes, and direction or industry keeps the jobs of '
-                        'that field.',
-                        {'id': ID, 'text': MATCH_TEXT, 'file': MATCH_FILE, 'limit': LIMIT, 'city': CODE,
+                        'resume text. One result has up to 100 jobs in short lines; left_out counts the paused and '
+                        'closed jobs that it does not show; not_met names what the person does not have by the codes '
+                        '(function, city, years, degree): a warning, not a decision. The order is weak: good jobs '
+                        'also stand far down. So before you answer: (1) read on with offset = next until a whole '
+                        'result has no job to propose; (2) with an id, read the list again with each direction of '
+                        'open_jobs_by_direction (the number of its open jobs); (3) read all jobs that can fit with '
+                        '`job` (several ids in one call). In the answer, say how many jobs you looked at and what '
+                        'you did not look at.',
+                        {'id': ID, 'text': MATCH_TEXT, 'file': MATCH_FILE, 'limit': JOBS_LIMIT, 'city': CODE,
                          'function': CODE, 'direction': DIRECTION, 'industry': INDUSTRY, 'known_only': KNOWN_ONLY,
-                         'offset': OFFSET}, [], ['id'],
+                         'any_status': ANY_STATUS, 'offset': OFFSET}, [], ['id'],
                         ['text', 'file', 'limit', 'city', 'function', 'direction', 'industry', 'known-only',
-                         'offset']),
+                         'any-status', 'offset']),
     'tags': ('Tag table', 'The codes of the library: city, function, direction_group, direction and industry. '
              'A direction has its group (parent), a definition, what it does not include (excludes) and aliases; '
              'a group can have related directions of other groups.',
@@ -998,8 +1224,9 @@ def parser():
         commands.add_parser(name)
     # `--write` stays accepted for the configurations of older versions. It changes nothing.
     commands.add_parser('mcp').add_argument('--write', action='store_true', help=argparse.SUPPRESS)
-    for name in ('candidate', 'contacts', 'history', 'job', 'text', 'employers'):
+    for name in ('candidate', 'contacts', 'history', 'text', 'employers'):
         commands.add_parser(name).add_argument('id')
+    commands.add_parser('job').add_argument('id', nargs='+')
     command = commands.add_parser('company')
     command.add_argument('id')
     command.add_argument('--part', choices=('opinions',))
@@ -1013,6 +1240,7 @@ def parser():
     command = commands.add_parser('candidates')
     command.add_argument('ids', nargs='+')
     command.add_argument('--text', action='store_true')
+    command.add_argument('--full', action='store_true')
     command = commands.add_parser('file')
     command.add_argument('id')
     command.add_argument('--out')
@@ -1035,6 +1263,7 @@ def parser():
     command.add_argument('--received-to', dest='received_to', metavar='DAY')
     command.add_argument('--limit', type=int, default=20)
     command.add_argument('--offset', type=int)
+    command.add_argument('--full', action='store_true')
     command = commands.add_parser('jobs')
     command.add_argument('--query')
     command.add_argument('--text')
@@ -1043,23 +1272,28 @@ def parser():
     command.add_argument('--direction')
     command.add_argument('--industry')
     command.add_argument('--count-by', dest='count_by', choices=JOB_COUNT_BY)
-    command.add_argument('--limit', type=int, default=20)
+    command.add_argument('--limit', type=int)
     command.add_argument('--offset', type=int)
+    command.add_argument('--any-status', dest='any_status', action='store_true')
+    command.add_argument('--full', action='store_true')
     command.add_argument('--cursor', type=json.loads)
     for name in ('match-job', 'match-candidate'):
         command = commands.add_parser(name)
         command.add_argument('id', nargs='?')
         command.add_argument('--text')
         command.add_argument('--file')
-        command.add_argument('--limit', type=int, default=20)
+        command.add_argument('--limit', type=int)
         command.add_argument('--city')
         command.add_argument('--function')
         command.add_argument('--direction')
         command.add_argument('--industry')
         command.add_argument('--known-only', dest='known_only', action='store_true', default=None)
         command.add_argument('--offset', type=int)
+        command.add_argument('--full', action='store_true')
         if name == 'match-job':
             command.add_argument('--min-months', dest='min_months', type=int)
+        else:
+            command.add_argument('--any-status', dest='any_status', action='store_true')
     commands.add_parser('tags').add_argument('--kind', choices=TAG_KINDS)
     command = commands.add_parser('companies')
     command.add_argument('text')
@@ -1091,7 +1325,7 @@ def parser():
 
 # Commands that are one database request with the ID of the command: command -> tool.
 ONE = {'candidate': 'candidate', 'text': 'text', 'contacts': 'contacts', 'history': 'history',
-       'employers': 'employers', 'job': 'job'}
+       'employers': 'employers'}
 
 
 # Commands with tag codes in the result: the result also gets `labels`.
@@ -1125,7 +1359,7 @@ def compact_candidate(person):
 def compact(command, result):
     if not isinstance(result, dict):
         return result
-    if command == 'job':
+    if command == 'job' and 'jobs' not in result:
         return compact_job(result)
     if command == 'jobs' and isinstance(result.get('jobs'), list):
         return {**result, 'jobs': [compact_job(job) for job in result['jobs']]}
@@ -1189,12 +1423,18 @@ def run(arguments):
     if command == 'mcp':
         raise Failure('invalid_arguments', hint='Run `ani-talent mcp` as a command, not as a tool.')
 
+    if command == 'job' and len(arguments.id) > 1:
+        return jobs_read([name.strip() for name in arguments.id])
+    if command == 'job':
+        return call(command, 'job', id=arguments.id[0].strip())
     if command in ONE:
         return call(command, ONE[command], id=arguments.id.strip())
     if command == 'candidates':
         ids = [item.strip() for item in arguments.ids]
         if not 1 <= len(ids) <= 50 or len(set(ids)) != len(ids):
             raise Failure('invalid_arguments', hint='Give 1 to 50 different candidate IDs.')
+        if not arguments.full:
+            return people_read(ids, arguments.text)
         value = call(command, 'candidates', ids=ids, text=arguments.text or None)
         found = {item.get(key) for item in value.get('candidates', []) for key in ('ani_id', 'candidate_id')}
         missing = [item for item in ids if item not in found and item.lower() not in found]
@@ -1210,28 +1450,41 @@ def run(arguments):
         else:
             found = call(command, 'find', words=words, limit=arguments.limit, offset=page(arguments),
                          filters=chosen)
-        return with_related(found, chosen)
+        return with_related(found if arguments.full else person_list(found), chosen)
     if command == 'jobs' and arguments.text:
         if arguments.count_by:
             raise Failure('invalid_arguments', hint='--count-by works with no --text.')
-        return search(command, arguments.text, target='jobs', limit=arguments.limit, offset=page(arguments),
-                      filters=filters(arguments, ('city', 'function', 'direction', 'industry')))
+        chosen = filters(arguments, ('city', 'function', 'direction', 'industry'))
+        return jobs_for(arguments, chosen, lambda **part: search(command, arguments.text, target='jobs',
+                                                                 filters=chosen, **part))
     if command == 'jobs' and any(getattr(arguments, name) for name in
                                  ('city', 'function', 'direction', 'industry', 'count_by')):
         if arguments.query:
             raise Failure('invalid_arguments', hint='Give --query or a filter, not both.')
-        return call(command, 'job_find', limit=arguments.limit, offset=page(arguments),
-                    filters=filters(arguments, ('city', 'function', 'direction', 'industry', 'count_by')))
+        chosen = filters(arguments, ('city', 'function', 'direction', 'industry', 'count_by'))
+        if arguments.limit is None and arguments.count_by:
+            arguments.limit = 20
+        if arguments.full:
+            return call(command, 'job_find', limit=people_limit(arguments), offset=page(arguments), filters=chosen)
+        # This list has open jobs only, so a page of the wanted size is enough.
+        return job_list(arguments, lambda **part: call(command, 'job_find', filters=chosen, **part),
+                        min(SERVER_PAGE, max(1, arguments.limit or SERVER_PAGE)))
     if command == 'jobs':
-        return call(command, 'jobs', query=arguments.query, limit=arguments.limit, cursor=arguments.cursor)
+        return call(command, 'jobs', query=arguments.query, limit=people_limit(arguments), cursor=arguments.cursor)
     if command in ('match-job', 'match-candidate'):
         if arguments.text or arguments.file:
             return match_text(arguments)
         if not arguments.id:
             raise Failure('invalid_arguments', hint='Give an ID, or --text or --file for a text that is not in the library.')
-        keys = ('city', 'function', 'direction', 'industry') + (('min_months',) if command == 'match-job' else ())
-        return call(command, 'match_job' if command == 'match-job' else 'match_candidate', id=arguments.id.strip(),
-                    limit=arguments.limit, offset=page(arguments), filters=filters(arguments, keys))
+        name = arguments.id.strip()
+        keys = ('city', 'function', 'direction', 'industry')
+        if command == 'match-job':
+            found = call(command, 'match_job', id=name, limit=people_limit(arguments), offset=page(arguments),
+                         filters=filters(arguments, (*keys, 'min_months')))
+            return found if arguments.full else person_list(found)
+        chosen = filters(arguments, keys)
+        return jobs_for(arguments, chosen,
+                        lambda **part: call(command, 'match_candidate', id=name, filters=chosen, **part))
     if command == 'tags':
         if arguments.kind is None:
             return stored_reply('tags.json', TAGS_AGE, lambda: call(command, 'tags'))[0]
@@ -1270,6 +1523,20 @@ def run(arguments):
                     before=arguments.before)
     return call(command, 'people', id=arguments.id, current=arguments.current, limit=arguments.limit)
 
+def printed(value):
+    """JSON for the terminal. Each record of a list is one line: an Agent that reads the output of a
+    command gets twice as many records as with an indent."""
+    if not isinstance(value, dict) or not isinstance(value.get('jobs', value.get('candidates')), list):
+        return json.dumps(value, ensure_ascii=False, indent=2)
+    parts = []
+    for key, item in value.items():
+        text = json.dumps(item, ensure_ascii=False)
+        if key in ('jobs', 'candidates') and item:
+            text = '[\n' + ',\n'.join(json.dumps(record, ensure_ascii=False) for record in item) + '\n]'
+        parts.append(json.dumps(key) + ': ' + text)
+    return '{' + ',\n'.join(parts) + '}'
+
+
 def cli():
     """The entry point of the installed command."""
     if sys.argv[1:2] == ['mcp']:
@@ -1287,7 +1554,7 @@ def cli():
     if isinstance(value, dict) and set(value) == {'guide'}:
         print(value['guide'])
     else:  # A result can be a list (history).
-        print(json.dumps(value, ensure_ascii=False, indent=2))
+        print(printed(value))
 
 
 if __name__ == '__main__':

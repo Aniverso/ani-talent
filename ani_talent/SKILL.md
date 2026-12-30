@@ -42,9 +42,9 @@ This part and the next ones show the commands of your account only when you read
 | Find people by a description | `search` with one sentence and some words, then `candidates` with the resume text for the persons that you select |
 | Find people of a field (量子, 具身智能, 芯片) | `search --direction NAME`, with a sentence or words for the order; also the `related_directions` of the result, each in its own search |
 | Know what the library has, or how many people fit | `search --count-by direction_group` (or `direction`, `industry`, `city`, `function`, `degree`), with or with no other filter: `groups` and `pool_size` |
-| Find people for a job of the library | `job`, then `match-job` and `search`, then `candidates` with the resume text |
+| Find people for a job of the library | `job`, then `match-job` (read on while people can still fit) and `search`, then `candidates` with the resume text |
 | Find people for a job text that a person gave | `match-job` with the text, `search`, then `candidates` with the resume text |
-| Find jobs for a person | `match-candidate` (an ID, or the resume text), then `job` for each good result |
+| Find jobs for a person | `match-candidate` (an ID, or the resume text) until a whole result has no job to propose, also with each direction of the person, then `job` with the IDs of all jobs that can fit |
 | Find the open jobs of a field, or know how many open jobs a field has | `jobs --direction NAME` (or `--industry`, `--city`, `--function`) gives the jobs and `count`; `jobs --count-by direction_group` gives the number of open jobs of each group |
 | Know what the company of a job wants in a person | `job` gives `company_brief` with the hiring preference; `company` gives the full record |
 | Know a company before a call or a recommendation | `company`: one call gives the internal notes, the public facts and a sample of the opinions. `coverage` says what the record has |
@@ -63,16 +63,16 @@ This part and the next ones show the commands of your account only when you read
 | Need | Command |
 | --- | --- |
 | One candidate: career, passages, city and function codes, the education and city of the resume | `candidate ID` |
-| At most 50 candidates in one call | `candidates ID [ID ...] [--text]` |
+| Several candidates, 50 at most (with `--text` about 4 in one result) | `candidates ID [ID ...] [--text]` |
 | The resume text of a candidate, contact values masked | `text ID` |
 | Contact values | `contacts ID` |
 | Revisions of a candidate | `history ID` |
 | The original resume file (PDF or Word), saved as `<Ani ID>.pdf` | `file ID [--out DIR]` |
 | Candidates by meaning, words and filters | `search [--text "TEXT"] [WORD...] [--city CITY] [--function FUNCTION] [--direction DIRECTION] [--industry INDUSTRY] [--count-by PART] [--min-degree DEGREE] [--min-months N] [--received-from DAY] [--received-to DAY]` |
-| Jobs, newest first or by a part of the title | `jobs [--query TEXT] [--limit N]` |
-| Jobs by meaning | `jobs --text "TEXT" [--city CITY] [--function FUNCTION] [--direction DIRECTION] [--industry INDUSTRY]` |
+| All jobs, newest first or by a part of the title | `jobs [--query TEXT] [--limit N]` |
+| Open jobs by meaning | `jobs --text "TEXT" [--city CITY] [--function FUNCTION] [--direction DIRECTION] [--industry INDUSTRY]` |
 | Open jobs by field, with the exact count | `jobs [--direction DIRECTION] [--industry INDUSTRY] [--city CITY] [--function FUNCTION] [--count-by PART]` |
-| One job | `job ID` |
+| One job in full, or what decides about several (20 at most) | `job ID [ID ...]` |
 | Candidates for a job | `match-job JOB_ID [--limit N] [--city CITY] [--function FUNCTION] [--direction DIRECTION] [--industry INDUSTRY]` |
 | Candidates for a job that is not in the database | `match-job (--text TEXT \| --file PATH) [...]` |
 | Jobs for a candidate | `match-candidate CANDIDATE_ID [--limit N] [--direction DIRECTION] [--industry INDUSTRY]` |
@@ -100,8 +100,9 @@ project), `index` (city and function codes, degree, months of employment) and `d
 education and the city that a later pass found in the resume text). Use `index` for the degree,
 the months and the city: the source fields `highest_degree`, `experience_months` and
 `current_city` often have no value, and the result leaves them out when they are empty.
-`candidates` gives the `candidate` result of at most 50 persons in one call (with `index`, without
-`derived`), and `resume_text` for each with `--text`.
+`candidates` gives several persons in one call: `index`, the career and the passages, or the resume
+text with `--text`. One result has room for about 4 resume texts: `left` lists the IDs that it did
+not read, so call again with them.
 `missing` lists the IDs that gave no record (absent, or not readable for your account).
 `text ID` gives the resume text of one person, at most 16,000 characters. Contact values in a
 resume text are masked: `████` is a telephone number, an email address, a URL, a long number or
@@ -131,8 +132,8 @@ recorded and counts for a daily limit of its own. Keep the file private: do not 
 another person or service unless the task needs it.
 
 <!-- for: search -->
-`search` gives a list of summaries (title, company, degree, months, city and function
-codes), with no name field. A passage is resume text and can contain the name. `--text` is one sentence that says which person you look for; the
+`search` gives a list of short lines (title, company, degree, months, city and function codes, and
+`text`: the start of the nearest parts of the resume), with no name field. `text` can contain the name. `--text` is one sentence that says which person you look for; the
 search is by meaning. Words find a candidate whose resume has one of them (a skill, a
 company, a title, a school); give 16 words at most (`words_ignored` counts the others). The
 exact name of a person is a word too: that candidate comes first, with `name_match` true. Use
@@ -198,17 +199,22 @@ that filter in `unknown` (for example `["city"]`); add `--known-only` to remove 
 with no city is not a person in another city: check `unknown`.
 
 A list comes in pages: when a result has `next`, call the same command again with
-`--offset NEXT` (the same text, words and filters) for the next page. A list has no depth, so
-only the daily call limit of your account stops it. A search with `--text` gives each candidate
-that fits the filters a place in the list: with no filter, that list ends only at the end of the
-library. Each page is a full search or match and counts as one call when your account has a
-daily call limit for its operation (`status`: `limits`; a candidate search uses
-`candidate_find`). For a question about a set of people (all the people of a field, all the
-people of one city), use a filter when one fits (`--direction 量子`), give the number that the
-result has (`filtered_total`, `count`, or the band of `pool_size`) and the first page, then read
-more pages only when the person asks for them. A search with words only (985, a school, a
-skill) has no number: say so, and give the first page. Do not page to count a list, and do not
-split a query (for example by received days) to read more of it: no page bound stops it.
+`--offset NEXT` (the same text, words and filters). A list by meaning has no end of its own: with no
+filter it goes on to the end of the library, and the rows fit less and less. The order is weak: a
+good row can stand far down. So where you stop depends on the task:
+
+- **To find people or jobs for a need, look before you answer.** Do not stop at the first page
+  because it is long enough. A list of jobs: read on until a whole result has nothing to propose. A
+  list of people: read on while the last people of a page can still fit, at most 4 pages of 50 with no
+  word of the person. Then say how many you looked at and what you did not look at.
+- **To answer a question about a set** (how many people of a field, who is in one city), use a filter
+  when one fits (`--direction 量子`) and give the number of the result (`filtered_total`, `count`, or
+  the band of `pool_size`) with the first page. Do not page to count a list. A search with words only
+  (985, a school, a skill) has no number: say so, and give the first page.
+
+Do not split a query (for example by received days) to read all of the library. Each page of 50 rows
+is a full search and one call of the daily limit of its operation (`status`: `limits`; a candidate
+search uses `candidate_find`).
 
 <!-- for: job -->
 A job has a code such as `AniJ48203715`. The codes are not in sequence. An `ID` of a job can be
@@ -217,9 +223,14 @@ the code or the UUID.
 The open jobs have the direction and industry codes of the same table as the candidates: the
 work of the job and the business of the company that hires (a job that is not technical has no
 direction). `jobs` with a filter and no `--text` lists the open jobs that fit, newest change
-first, with `count`: the exact number (jobs are not personal data, so it is not a band).
+first, with `count`: the exact number (jobs are not personal data, so it is not a band). A list of
+jobs has one short line for each job, 100 at most in one result.
 `--count-by PART` (`direction_group`, `direction`, `industry`, `city`, `function`) adds `groups`,
 the largest first.
+
+`job ID` gives the full record. `job ID ID ...` gives of each job what decides if a person fits: the
+description, the profile and the wishes of the company. `left` lists the IDs that the result had no
+room for: call again with them. Do not judge a job from its short line.
 
 <!-- for: jobs search -->
 `jobs --count-by` and `search --count-by` together show where the library has few people for
@@ -227,8 +238,9 @@ many jobs (for example the open jobs and the people of 量子).
 <!-- for: all -->
 
 <!-- for: match-job -->
-`match-job` uses meaning; it gives a list to examine, not a decision. Read the `passages` and
-the `signals` of each result before you recommend a person. On each page, the persons whose
+`match-job` uses meaning; it gives a list to examine, not a decision. `text` is the start of the
+nearest parts of the resume. `not_met` names the conditions of the job that the person does not meet
+by the codes of the library (function, city, years, degree): a warning to check. On each page, the persons whose
 `recent` says that they do not look for a job come last.
 
 With a job ID, `job` and each candidate have `direction_codes` and `industry_codes`.
@@ -247,74 +259,80 @@ text match counts for its own daily limit.
 To give the candidates of a job an order:
 
 1. Read the job (`job ID`). Its `company_brief`, when it is there, says what the company wants.
-2. Get lists: `match-job JOB_ID`, and `search` with two or three different sentences.
-3. Select the persons to examine from the summaries, passages and `recent` of the lists.
-4. Read them with `candidates ID ... --text`, at most 50 in a call.
+2. Get lists: `match-job JOB_ID --limit 50`, more pages while the last people can still fit, and
+   `search` with two or three different sentences.
+3. Select the persons to examine from the short lines and `recent` of the lists.
+4. Read them with `candidates ID ... --text`, again with the IDs of `left`.
 5. Compare each person with the requirements of the job, and give the order with a reason for
    each. The database gives data; the order is your work.
 
-To judge a person for a job, give one tier: `fit` (recommend now), `ok` (good, with one or two
-average points), `risk` (the work matches, but one point must be checked first: name it), `try`
-(one condition is not met, but there is a clear reason to try: name both), `no`.
-
-1. Hard conditions first. Read the job, its profile and `company_brief` line by line: the
-   conditions that they mark as necessary and the things that the client does not want (a degree
-   or school level, an age, years, a budget, an excluded employer or direction). A person who
-   does not meet one is `no`, unless your team has a rule for an exception. With an exception,
-   say which condition is not met and how the consultant can present the person.
-2. The function must be the same. A person whose main work is a different function is `no`, also
-   when the resume has many words of the job: an algorithm researcher is not an Agent engineer, a
-   product manager is not a developer, a general HR is not a technical recruiter.
-3. The level must fit, in both directions. Much more senior than the job (a director, a CTO or
-   a team head for an engineer job; pay far above the budget) is `no`: do not move such a person
-   to `risk`. An intern or a student with no real experience is `no` too.
-4. Read a title together with the company. A director or head of a small or unknown company is
-   not the level of the same title in a large company. Judge by the size and difficulty of the
-   work that the resume shows, not by the title.
-5. Work done, not words. A resume that lists many fields and tools with no clear main line, or
-   with no result and detail of the person's own work, is `risk` at best. A title that differs
-   from the job is not a reason for `no` when the work covers the job.
-6. City and industry are `risk` or `try`, not `no`: a person in another city, or from a near
-   industry, can be worth a call. A far industry, when the job asks for industry experience, is `no`.
-7. A near profile is `try`: a full-stack engineer for a front-end job, or a person below the
-   years of the job who grew fast.
-8. Unknown is not negative. When the resume does not say a thing, write that it is unknown.
-
-Give the result by tier, with one sentence for each person. Use the Ani ID.
+Give the result by tier (see "Judge a person for a job"), with one sentence for each person. Use the
+Ani ID. When fewer people fit than the person asked for, give those and say where you looked.
 
 <!-- for: match-candidate -->
-`match-candidate` gives the jobs for one person, by meaning: a list to examine, not a decision.
+`match-candidate` gives the open jobs for one person, by meaning: a list to examine, not a decision.
 A person does not have to be in the database: give the full resume text to
 `match-candidate --text`, or a UTF-8 text file with `--file`. The database masks the contact
 values (telephone, email, URL, handle) before the text goes to the embedding service, and it
 does not keep the text. A name stays in the text, so remove it when you can.
-`match-candidate --text` gives the `passage` of the resume that matched each job.
-With an ID, the person and each job have `direction_codes` and `industry_codes`, and
-`--direction` or `--industry` keeps the jobs of that field.
-The list has no depth: with no filter it ends only at the last open job, and the jobs far down
-fit the person less and less. Each page is one call of a daily limit. Use `--limit 50`, and read
-more pages only when the person asks for them. Do not read the list to its end on your own.
 
-To judge the jobs for a person, read each job (`job ID`) and give it the same five tiers. Most jobs
-of a list are `no`: recommend few, and only with a reason.
+One result has up to 100 jobs in short lines. `left_out` counts the paused and closed jobs that it
+does not show (`--any-status` shows them). `not_met` is a warning, as for `match-job`. The first result
+has `open_jobs` (the number of open jobs of your filters) and, with an ID, `open_jobs_by_direction`
+(the number for each direction of the person). `stopped` says that a limit ended the list.
 
-1. The job's hard conditions first: the necessary conditions of the job, its profile and
-   `company_brief` (degree and school level, age, years, a level such as 2-2 or P7, budget) and the
-   things the client does not want. One not met is `no`. Check that the dates of the education
-   agree with the degree that the resume states.
-2. The exact work must match, not only the function name: Agent development is not Agent
-   evaluation, engineering is not algorithm research, an HRBP is not a recruiter, a recruiter of
-   one industry is not a technical recruiter. A job whose core work the person has not done is
-   `no`; a near profile with the main skills can be `try`.
-3. The level must fit, in both directions: fewer years or a lower level than the job asks is `no`,
-   and so is a much more senior person for a hands-on job.
-4. When the job or the client asks for strong people, read the quality of the career: known
-   companies, demanding work, a clear line of growth. Average companies with simple work, many
-   short jobs or an old technology stack are `no` for such a job.
-5. When the work covers the job and the level fits, `fit` or `ok`. One open point (city, pay, a
-   recent job change, a portfolio to see) makes it `risk`: name it.
-6. For each recommended job, one sentence that the consultant can say to the person. The internal
+To find the jobs for a person:
+
+1. Read the person first (`candidate ID` or the resume): what the person did, how well, at which
+   level. Do not start from the title or from the wishes alone.
+2. Read on with `--offset NEXT` until a whole result has no job to propose.
+3. Read the list again with `--direction` for each direction of `open_jobs_by_direction`. For a
+   resume text, use `jobs --text` with one sentence for each kind of work that the person did.
+4. Read all jobs that can fit (`job ID ID ...`), again with the IDs of `left`.
+5. Judge each one. Recommend few, each with a reason and with the point that is open.
+6. Say how many open jobs you looked at, how many you read in full and what you did not look at. For
+   each recommended job, give one sentence that the consultant can say to the person. The internal
    notes, the hiring preference and the fee stay internal.
+
+<!-- for: job candidate -->
+### Judge a person for a job
+
+Judge each pair of a person and a job with these rules, for a list of jobs and for a list of people.
+Give one tier: `fit` (recommend now), `ok` (good, with one or two average points), `risk` (the work
+matches, but one point must be checked first: name it), `try` (one condition is not met, but there is
+a clear reason to try: name both), `no`. Most rows of a list are `no`.
+
+1. **Hard conditions first.** Read the job, its profile and the wishes of its company line by line:
+   the conditions that they mark as necessary (degree, school level such as 211 or 985, full-time
+   study, years, an age range, a level such as P7, a language, a budget) and the things that the
+   client does not want. One not met is `no`, also when all the words of the work agree, unless your
+   team has a rule for an exception. Then say which condition is not met and how to present the person.
+2. **Read the dates.** Compare the dates of the education with the degree that the resume states. A
+   person who has not graduated yet is no candidate for a job for people with experience.
+3. **A lower limit is not an upper limit.** "1 to 2 years of this work" or "3 years or more" says the
+   least that the job needs. Do not refuse a person with more, unless the job names an upper limit or
+   the level is clearly another one.
+4. **The same work, not the same words.** The function must be the same: an algorithm researcher is
+   not an Agent engineer, Agent development is not Agent evaluation, a product manager is not a
+   developer, an HRBP is not a recruiter. A core work that the person has not done is `no`. A near
+   profile with the main skills can be `try`. A different title is no reason for `no` when the work
+   of the resume covers the job.
+5. **The level must fit, in both directions.** Fewer years or a lower level than the job asks is `no`.
+   So is a much more senior person for a hands-on job (a head of a team for a job with no team, pay far
+   above the budget): do not move such a person to `risk`. An intern has no years of work.
+6. **Read a title together with the company.** A director of a small or unknown company is not the
+   level of the same title in a large one. Judge by the size and difficulty of the work that the resume
+   shows. When the job asks for very strong people, known companies, demanding work and a clear line of
+   growth count: average work with an old technology stack is `no` for it.
+7. **Work with a trace.** A resume that lists many fields and tools with no main line, or with no
+   detail of the person's own work, is `risk` at best.
+8. **Both sides must want it.** Ask if the client would take the person, and why the person would go.
+   A step down in level or pay, or a change of field, needs a reason that you can name. With none: `no`.
+9. **City, wishes and industry.** Another city or a near industry is `risk` or `try`, not `no`. A far
+   industry is `no` when the job asks for the industry. What the person wants (city, title, pay) says
+   if the talk can go on; it is no proof that the work fits.
+10. **Unknown is not negative.** When the resume does not say a thing, write that it is unknown and
+    give the question to ask. Do not guess it from the place where the person lives.
 
 <!-- for: company -->
 A company has a code such as `AniC59310427`; an `ID` of a company can be the code or the UUID.
